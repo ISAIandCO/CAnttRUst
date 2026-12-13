@@ -1,6 +1,6 @@
 import { checkZone } from "../../core/user-policy";
 import type { CertificateInfo } from "../../core/user-certificate";
-import { addRule, allowUserHosts, clearPrivateUserExceptions, deleteRule, editRule, listRules, removeUserException, userRules } from "../../state/user-rules";
+import { addRule, allowUserHosts, attachCertificate, clearPrivateUserExceptions, deleteRule, editRule, listRules, removeUserException, userRules } from "../../state/user-rules";
 import caPolicyJson from "../../policy/protected-cas.json";
 import ctListJson from "../../policy/ct/yandex-nuc-log-list.json";
 import { matchProtectedCA } from "../../core/ca";
@@ -9,7 +9,7 @@ import { isHostInAllowedZones, normalizeHostname } from "../../core/hostname";
 import type { CtMode, ExceptionScope, ExceptionDuration, ProtectedCa, SecurityEvent, OneTimeGrant } from "../../core/types";
 import { clearTabBypasses, consumeBypass, createBypass } from "../../state/bypass";
 import { addEvent, clearTabEvents, forgetEvent, getEvent, publicEvent } from "../../state/events";
-import { addAllowedHost, addAllowedHosts, clearPrivateExceptions, getSettings, importSettings, isAllowed, removeAllowedHost, updateSettings } from "../../state/settings";
+import { addAllowedHost, addAllowedHosts, clearPrivateExceptions, exportSettings, getSettings, importSettings, isAllowed, removeAllowedHost, updateSettings } from "../../state/settings";
 import { badgeText, forgetTab, getTabStatus, recordStatus, resetTab, tabEpoch, type RequestStatus } from "../../state/tab-status";
 import { offerIssuer, watchIssuer } from "./issuer-lookup";
 import { inspectTls } from "./tls-inspector";
@@ -194,6 +194,7 @@ browser.runtime.onMessage.addListener(async (message: unknown, sender): Promise<
     const id = String(input.sha256);
     if (input.type === "user:list") return listRules();
     if (input.type === "user:add") return addRule(input.certificate as CertificateInfo, input.zones as string[]);
+    if (input.type === "user:attach") return attachCertificate(id, input.derBase64 as string);
     if (input.type === "user:edit") return editRule(id, input.zones as string[], input.enabled !== false);
     if (input.type === "user:delete") return deleteRule(id);
     if (input.type === "user:allow") return allowUserHosts(id, [String(input.pattern)], input.duration as ExceptionDuration, Boolean(sender.tab?.incognito), true);
@@ -201,6 +202,7 @@ browser.runtime.onMessage.addListener(async (message: unknown, sender): Promise<
     if (input.type === "options:get") return getSettings();
     if (input.type === "options:update") return updateSettings({ enabled: input.enabled === true, ctMode: input.ctMode as CtMode });
     if (input.type === "options:remove") return removeAllowedHost(String(input.id));
+    if (input.type === "options:export") return exportSettings();
     if (input.type === "options:import") return importSettings(input.settings);
   }
   throw new Error("Unauthorized message");

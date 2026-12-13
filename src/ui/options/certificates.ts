@@ -25,7 +25,7 @@ function info(cert: CertificateInfo): HTMLElement {
   return list;
 }
 
-export function setupCertificates(): void {
+export function setupCertificates(): () => Promise<void> {
   const panel = el<HTMLDetailsElement>("user-panel");
   const preview = el<HTMLFormElement>("preview");
   const files = el<HTMLInputElement>("cert-files");
@@ -90,8 +90,18 @@ export function setupCertificates(): void {
     }
     el("preview-info").replaceChildren(info(cert));
     const builtin = policy.cas.some((ca) => ca.rootDerSha256.some((h) => normalizeSha256(h) === cert.sha256));
-    const duplicate = rules.some((r) => r.sha256 === cert.sha256);
-    add.disabled = builtin || duplicate;
+    const duplicate = rules.find((r) => r.sha256 === cert.sha256);
+    const attach = duplicate && !duplicate.derBase64;
+    if (input.disabled) input.value = "";
+    input.disabled = Boolean(attach);
+    add.textContent = attach ? "Сохранить сертификат для экспорта" : "Добавить и включить";
+    if (attach) {
+      add.disabled = false;
+      input.value = duplicate.zones.join(", ");
+      notice.textContent = "Найдено старое правило. Настройки и исключения сохранятся.";
+      return;
+    }
+    add.disabled = builtin || Boolean(duplicate);
     notice.textContent = builtin ? "Этот ЦС уже защищён встроенной политикой Минцифры." : duplicate ? "Сертификат уже добавлен." : "";
   }
 
@@ -100,6 +110,7 @@ export function setupCertificates(): void {
     const sha256 = rule.sha256;
     root.querySelector("summary")!.textContent = (rule.enabled ? "Включён" : "Отключён") + " · " + title(rule);
     root.querySelector(".info")!.append(info(rule));
+    if (!rule.derBase64) root.querySelector(".info")!.append("Сохранён только отпечаток. Чтобы включить сам сертификат в JSON, выберите его файл повторно.");
     const active = root.querySelector<HTMLInputElement>("[name=active]")!;
     active.checked = rule.enabled;
     const names = root.querySelector<HTMLInputElement>("[name=zones]")!;
@@ -212,6 +223,13 @@ export function setupCertificates(): void {
     const certificate = candidates[select.selectedIndex];
     if (!certificate) return;
     try {
+      if (input.disabled) {
+        await browser.runtime.sendMessage({ type: "user:attach", sha256: certificate.sha256, derBase64: certificate.derBase64 });
+        reset();
+        await refresh();
+        notice.textContent = "Сертификат сохранён для экспорта.";
+        return;
+      }
       rules = await browser.runtime.sendMessage({ type: "user:add", certificate, zones: zones(input.value) });
       reset();
       el("rules").append(card(rules.find((rule) => rule.sha256 === certificate.sha256)!));
@@ -219,9 +237,11 @@ export function setupCertificates(): void {
       notice.textContent = "Контроль включён. Перезагрузите открытые страницы.";
     } catch (error) { notice.textContent = errorText(error); }
   });
-  void browser.runtime.sendMessage({ type: "user:list" }).then((value: UserRule[]) => {
-    rules = value;
+  async function refresh(): Promise<void> {
+    rules = await browser.runtime.sendMessage({ type: "user:list" });
     el("rules").replaceChildren(...rules.map(card));
     updateCount();
-  }).catch((error) => { notice.textContent = errorText(error); });
+  }
+  void refresh().catch((error) => { notice.textContent = errorText(error); });
+  return refresh;
 }

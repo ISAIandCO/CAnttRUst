@@ -77,7 +77,9 @@ try {
   for (let i = 0; i < 100; i++) { try { await api("/status", undefined, "GET"); started = true; break; } catch { await new Promise((done) => setTimeout(done, 100)); } }
   if (!started) throw new Error(`geckodriver failed: ${driverLog}`);
   const created = await api("/session", { capabilities: { alwaysMatch: { browserName: "firefox", acceptInsecureCerts: false,
-    "moz:firefoxOptions": { ...(firefox ? { binary: resolve(firefox) } : {}), args: ["-headless", "-remote-allow-system-access"], prefs: { "network.dns.localDomains": "a.test", "network.proxy.type": 0, "network.trr.mode": 5 } } } } });
+    "moz:firefoxOptions": { ...(firefox ? { binary: resolve(firefox) } : {}), args: ["-headless", "-remote-allow-system-access"], prefs: { "network.dns.localDomains": "a.test", "network.proxy.type": 0, "network.trr.mode": 5,
+      "browser.download.folderList": 2, "browser.download.dir": temp, "browser.download.useDownloadDir": true,
+      "browser.helperApps.neverAsk.saveToDisk": "application/json" } } } } });
   session = created.sessionId;
   await api(`/session/${session}/moz/context`, { context: "chrome" });
   for (const path of [cert.root, otherCert.root]) {
@@ -169,6 +171,39 @@ try {
   await navigate(https + "/page?still-protected");
   await waitFor("return document.getElementById('root')?.textContent === '" + hash + "'", "built-in unaffected by user exception");
   outcome.passed.push("user CA zone without SCT, updated zone, warning, scoped allow and built-in CT on same host");
+  // Download the actual blob, delete the rule, restore it through the picker and retry TLS.
+  await navigate(optionsUrl);
+  await waitFor("return document.querySelectorAll('.rule li').length === 1", "saved exception");
+  await execute("document.getElementById('export').click()");
+  const backupPath = join(temp, "canttrust-settings.json");
+  let backup;
+  for (let i = 0; i < 80; i++) {
+    try { backup = JSON.parse(await readFile(backupPath, "utf8")); break; }
+    catch { await new Promise((done) => setTimeout(done, 100)); }
+  }
+  const saved = backup?.userCertificates?.[0];
+  if (backup?.schema !== 2 || saved?.sha256 !== userHash || saved?.derBase64 !== new X509Certificate(await readFile(otherCert.root)).raw.toString("base64")
+      || saved?.zones[0] !== "elsewhere.test" || saved?.exceptions[0]?.pattern !== "a.test") throw new Error("JSON export failed");
+  await execute("document.getElementById('user-panel').open = true; document.querySelector('.rule').open = true; document.querySelector('.delete').click()");
+  await api(`/session/${session}/alert/accept`, {});
+  await waitFor("return !document.querySelector('.rule')", "delete before full restore");
+  const picker = await api(`/session/${session}/element`, { using: "css selector", value: "#import" });
+  const pickerId = picker["element-6066-11e4-a52e-4f735466cecf"];
+  await api(`/session/${session}/element/${pickerId}/value`, { text: backupPath });
+  for (let i = 0; i < 50; i++) {
+    try { await api(`/session/${session}/alert/accept`, {}); break; }
+    catch { await new Promise((done) => setTimeout(done, 100)); }
+  }
+  await waitFor("return document.querySelector('.rule li')?.textContent.includes('a.test') && document.querySelector('[name=zones]').value === 'elsewhere.test'", "JSON restore");
+  const legacyPath = join(temp, "legacy.json");
+  await writeFile(legacyPath, JSON.stringify({ schema: 1, enabled: true, ctMode: "hardened", allowlist: [] }));
+  await api(`/session/${session}/element/${pickerId}/value`, { text: legacyPath });
+  await waitFor("return document.getElementById('ct-mode').value === 'hardened' && document.querySelectorAll('.rule').length === 1", "legacy import");
+  await navigate(other + "/page?restored");
+  await waitFor("return document.title === 'TLS fixture'", "restored exception");
+  await navigate(optionsUrl);
+  await waitFor("return document.querySelector('.rule li')?.textContent.includes('a.test')", "persisted after legacy restore");
+  outcome.passed.push("JSON download, full restore, legacy import and restored certificate exception");
   for (const test of outcome.passed) console.log(`PASS ${test}`);
 } catch (error) {
   console.error(driverLog.slice(-6000));

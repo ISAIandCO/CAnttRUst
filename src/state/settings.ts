@@ -1,3 +1,6 @@
+import { MAX_BACKUP_BYTES, type SettingsBackup } from "../core/backup";
+import { serializeSettings } from "./storage-queue";
+import { commitRules, listRules, parseBackupRules, persistentRules, USER_RULES_KEY } from "./user-rules";
 import { normalizeHostname } from "../core/hostname";
 import type { AllowlistEntry, CtMode, ExceptionScope, ExceptionDuration, Settings } from "../core/types";
 
@@ -61,18 +64,17 @@ export function getSettings(): Promise<Settings> {
   return ready.then(() => parseSettings(current));
 }
 
-let writes: Promise<unknown> = Promise.resolve();
+function persistentSettings(settings: Settings): Settings {
+  return { ...settings, allowlist: settings.allowlist.filter((entry) => !entry.sessionId && !entry.incognito) };
+}
+
 function mutate(change: (settings: Settings) => Settings): Promise<Settings> {
-  const operation = writes.then(async () => {
+  return serializeSettings(async () => {
     const next = parseSettings(change(await getSettings()));
-    await browser.storage.local.set({ [STORAGE_KEY]: { ...next,
-      allowlist: next.allowlist.filter((entry) => !entry.sessionId && !entry.incognito)
-    } });
+    await browser.storage.local.set({ [STORAGE_KEY]: persistentSettings(next) });
     current = next;
     return structuredClone(next);
   });
-  writes = operation.catch(() => undefined);
-  return operation;
 }
 
 export function updateSettings(patch: { enabled?: boolean; ctMode?: CtMode }): Promise<Settings> {
@@ -114,12 +116,42 @@ export function clearPrivateExceptions(): Promise<Settings> {
   return mutate((settings) => ({ ...settings, allowlist: settings.allowlist.filter((entry) => !entry.incognito) }));
 }
 
+export function exportSettings(): Promise<SettingsBackup> {
+  return serializeSettings(async () => ({
+    ...persistentSettings(await getSettings()), schema: 2 as const,
+    userCertificates: persistentRules(await listRules()).map((rule) => ({ ...rule, derBase64: rule.derBase64 ?? null }))
+  }));
+}
+
 export function importSettings(value: unknown): Promise<Settings> {
-  const serialized = JSON.stringify(value);
-  if (!serialized || serialized.length > 256 * 1024) throw new Error("Файл настроек слишком большой");
-  const parsed = parseSettings(value);
-  parsed.allowlist = parsed.allowlist.filter((entry) => !entry.sessionId && !entry.incognito);
-  return mutate(() => parsed);
+  return serializeSettings(async () => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Неверный формат настроек.");
+    const input = value as Record<string, unknown>;
+    const full = input.schema === 2;
+    if (!full && input.schema !== undefined && input.schema !== 1) throw new Error("Неизвестная версия настроек.");
+    const limit = full ? MAX_BACKUP_BYTES : 256 * 1024;
+    if (new TextEncoder().encode(JSON.stringify(value)).length > limit) throw new Error("Файл настроек слишком большой.");
+    if (!Array.isArray(input.allowlist) || input.allowlist.length > 1000 ||
+        ((full || input.enabled !== undefined) && typeof input.enabled !== "boolean") ||
+        ((full || input.ctMode !== undefined) && input.ctMode !== "hardened" && input.ctMode !== "yandex-required")) {
+      throw new Error("Некорректные параметры встроенной защиты.");
+    }
+    if (full) {
+      for (const entry of input.allowlist) {
+        if (typeof entry?.expiresAt === "number" && entry.expiresAt <= Date.now()) continue;
+        if (!validateEntry(entry) || entry.sessionId !== undefined || entry.incognito !== false ||
+            !["all", "zone", "ct"].includes(entry.scope)) throw new Error("Некорректное исключение встроенной защиты.");
+      }
+    }
+    const next = persistentSettings(parseSettings(input));
+    const rules = full ? await parseBackupRules(input.userCertificates) : undefined;
+    // Finish any pending initial read, then publish both caches only after one successful write.
+    await getSettings();
+    await browser.storage.local.set({ [STORAGE_KEY]: next, ...(rules ? { [USER_RULES_KEY]: rules } : {}) });
+    current = next;
+    if (rules) commitRules(rules);
+    return structuredClone(next);
+  });
 }
 
 export function isAllowed(settings: Settings, host: string, scope: "zone" | "ct", incognito = false): boolean {

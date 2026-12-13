@@ -1,3 +1,4 @@
+import { MAX_BACKUP_BYTES, type SettingsBackup } from "../../core/backup";
 import { setupCertificates } from "./certificates";
 import caPolicy from "../../policy/protected-cas.json";
 import ctLock from "../../policy/ct/ct-policy-lock.json";
@@ -8,14 +9,12 @@ const byId = <T extends HTMLElement>(id: string): T => {
   if (!element) throw new Error(`Missing element ${id}`);
   return element as T;
 };
-let settings: Settings;
 
 function status(message: string): void {
   byId("status").textContent = message;
 }
 
-function render(next: Settings): void {
-  settings = next;
+function render(settings: Settings): void {
   byId<HTMLInputElement>("enabled").checked = settings.enabled;
   byId<HTMLSelectElement>("ct-mode").value = settings.ctMode;
   const list = byId<HTMLUListElement>("allowlist");
@@ -48,22 +47,41 @@ async function save(): Promise<void> {
 
 byId("enabled").addEventListener("change", () => void save());
 byId("ct-mode").addEventListener("change", () => void save());
-byId("export").addEventListener("click", () => {
-  const url = URL.createObjectURL(new Blob([`${JSON.stringify({ ...settings, allowlist: settings.allowlist.filter((entry) => !entry.sessionId && !entry.incognito) }, null, 2)}\n`], { type: "application/json" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "canttrust-settings.json";
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
-});
-byId<HTMLInputElement>("import").addEventListener("change", async (input) => {
+const refreshCertificates = setupCertificates();
+byId("export").addEventListener("click", async () => {
   try {
-    const file = (input.currentTarget as HTMLInputElement).files?.[0];
-    if (!file || file.size > 256 * 1024) throw new Error("Файл отсутствует или превышает 256 KiB");
-    render(await browser.runtime.sendMessage({ type: "options:import", settings: JSON.parse(await file.text()) }) as Settings);
-    status("Настройки импортированы.");
+    const backup: SettingsBackup = await browser.runtime.sendMessage({ type: "options:export" });
+    const blob = new Blob([JSON.stringify(backup)], { type: "application/json" });
+    if (blob.size > MAX_BACKUP_BYTES) throw new Error("Размер резервной копии превышает 64 МиБ.");
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "canttrust-settings.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const legacy = backup.userCertificates.filter((rule) => rule.derBase64 === null).length;
+    status(`Экспортировано пользовательских правил — ${backup.userCertificates.length}.` +
+      (legacy ? ` Из них только с отпечатком — ${legacy}.` : ""));
   } catch (error) {
-    status(error instanceof Error ? error.message : "Импорт не удался");
+    status(error instanceof Error ? error.message : "Экспорт не удался.");
+  }
+});
+byId<HTMLInputElement>("import").addEventListener("change", async (event) => {
+  const input = event.currentTarget as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  try {
+    if (file.size > MAX_BACKUP_BYTES) throw new Error("Файл превышает 64 МиБ.");
+    const data = JSON.parse(await file.text());
+    const full = data?.schema === 2;
+    if (full && !confirm("Заменить текущие настройки, все пользовательские сертификаты, зоны и исключения данными из файла?")) return;
+    render(await browser.runtime.sendMessage({ type: "options:import", settings: data }) as Settings);
+    if (full) await refreshCertificates();
+    status(full ? `Настройки восстановлены. Пользовательских сертификатов — ${data.userCertificates.length}.`
+      : "Встроенные настройки восстановлены. Пользовательские сертификаты сохранены без изменений.");
+  } catch (error) {
+    status(error instanceof Error ? error.message : "Импорт не удался.");
   }
 });
 
@@ -71,5 +89,3 @@ byId("version").textContent = browser.runtime.getManifest().version;
 byId("fingerprint").textContent = caPolicy.cas[0]?.rootDerSha256.join(", ") ?? "—";
 byId("snapshot").textContent = `${ctLock.retrievedAt} / ${ctLock.sourceSha256}`;
 void browser.runtime.sendMessage({ type: "options:get" }).then((value: Settings) => render(value));
-
-setupCertificates();

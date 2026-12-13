@@ -5,6 +5,8 @@ import { sha256Hex } from "./fingerprint";
 
 export interface CertificateInfo {
   sha256: string;
+  // Versions before 0.1.5 retained only the fingerprint and display fields.
+  derBase64?: string;
   subject: string;
   issuer: string;
   from: string;
@@ -59,7 +61,10 @@ async function parseDer(bytes: Uint8Array) {
   const usage = extensions.find((e) => e.extnID === "2.5.29.15");
   const isCA = Boolean(constraints && AsnParser.parse(constraints.extnValue, BasicConstraints).cA);
   if (isCA && usage && !AsnParser.parse(usage.extnValue, KeyUsage).toJSON().includes("keyCertSign")) throw new Error();
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
   const info: CertificateInfo = {
+    derBase64: btoa(binary),
     sha256: await sha256Hex(bytes), subject: nameText(tbs.subject), issuer: nameText(tbs.issuer), isCA,
     from: tbs.validity.notBefore.getTime().toISOString(), until: tbs.validity.notAfter.getTime().toISOString()
   };
@@ -115,5 +120,17 @@ export async function inspectFiles(files: Uint8Array[]): Promise<{ certificates:
     return { certificates };
   } catch {
     throw new Error("Нужны открытые сертификаты X.509 в PEM или DER, до 16 штук и 256 КиБ суммарно. Проверьте формат и отсутствие приватных ключей.");
+  }
+}
+
+export async function certificateFromBackup(base64: string, sha256: string): Promise<CertificateInfo> {
+  try {
+    if (typeof base64 !== "string" || base64.length > 87384) throw new Error();
+    const der = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+    const { info } = await parseDer(der);
+    if (info.derBase64 !== base64 || info.sha256 !== sha256) throw new Error();
+    return info;
+  } catch {
+    throw new Error("Повреждён сертификат или не совпадает его SHA-256.");
   }
 }
