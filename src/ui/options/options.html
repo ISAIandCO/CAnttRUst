@@ -22,8 +22,8 @@
         </select>
       </section>
       <section>
-        <h2>Исключения</h2>
-        <p>Только точные DNS-имена. Сессионные и приватные исключения не экспортируются. Поддомены, wildcard и IP автоматически не разрешаются.</p>
+        <h2>Исключения Минцифры</h2>
+        <p>JSON содержит только настройки встроенной защиты и её исключения. Только точные DNS-имена. Сессионные и приватные исключения не экспортируются. Поддомены, wildcard и IP автоматически не разрешаются.</p>
         <ul id="allowlist"></ul>
         <p id="empty">Список пуст.</p>
         <div class="actions">
@@ -40,6 +40,47 @@
         </dl>
       </section>
       <p id="status" role="status"></p>
+      <section id="custom">
+        <details id="user-panel">
+          <summary>Пользовательские сертификаты <span id="user-count"></span></summary>
+          <p>Ограничьте сертификат разрешёнными DNS-зонами. Для этих правил SCT не требуется. Встроенная проверка Минцифры действует независимо.</p>
+          <label class="drop" id="drop">Перетащите сюда PEM или DER либо выберите файлы
+            <input id="cert-files" type="file" multiple accept=".pem,.crt,.cer,.der,.cert">
+          </label>
+          <form id="preview" hidden>
+            <label>Сертификат для контроля<select id="candidate"></select></label>
+            <p id="issuer-hint"></p>
+            <button type="button" class="secondary" id="lookup" hidden>Найти ЦС при открытии сайта</button>
+            <p id="lookup-status" role="status"></p>
+            <div id="preview-info"></div>
+            <label>Разрешённые зоны<input id="new-zones" type="text" required placeholder="corp.example, компания.рф"></label>
+            <p>Укажите одну или несколько зон через запятую. В каждую входят сам домен и его поддомены. Остальные адреса будут заблокированы для этого сертификата.</p>
+            <div class="actions"><button id="add-cert">Добавить и включить</button><button type="button" class="secondary" id="cancel-cert">Отмена</button></div>
+          </form>
+          <p id="user-status" role="status"></p>
+          <div id="rules"></div>
+        </details>
+      </section>
+      <template id="rule">
+        <details class="rule">
+          <summary></summary>
+          <div class="info"></div>
+          <form class="edit">
+            <label><input type="checkbox" name="active"> Контролировать сертификат</label>
+            <label>Разрешённые зоны с поддоменами<input type="text" name="zones" required></label>
+            <div class="actions"><button>Сохранить</button><button class="secondary delete" type="button">Удалить сертификат</button></div>
+          </form>
+          <h3>Исключения для этого сертификата</h3>
+          <ul></ul>
+          <form class="add-exception">
+            <label>Точный домен или маска<input name="pattern" type="text" required placeholder="host.example или *.example.org"></label>
+            <p>Маска *.example.org разрешает поддомены любого уровня. Для самого example.org добавьте отдельное исключение.</p>
+            <label>Срок<select name="duration"><option value="permanent">Постоянно (приватно — только сессия)</option><option value="hour">На час</option><option value="session">До перезапуска</option></select></label>
+            <button>Добавить исключение</button>
+          </form>
+          <p class="feedback" role="status"></p>
+        </details>
+      </template>
     </main>
     <script src="options.js"></script>
   </body>

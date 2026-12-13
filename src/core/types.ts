@@ -68,6 +68,8 @@ export type Settings = {
   allowlist: AllowlistEntry[];
 };
 
+export type OneTimeGrant = { sha256: string; expiresAt: number };
+
 export type SecurityEvent = {
   id: string;
   timestamp: string;
@@ -75,7 +77,9 @@ export type SecurityEvent = {
   incognito: boolean;
   host: string;
   originalUrl: string;
-  reason: "protected_ca_outside_zone" | "ct_invalid" | "ct_indeterminate";
+  userCertificate?: boolean;
+  previousGrants?: OneTimeGrant[];
+  reason: "user_block" | "protected_ca_outside_zone" | "ct_invalid" | "ct_indeterminate";
   leafSha256: string;
   matchedCaSha256: string;
   leafSubject: string;
@@ -84,4 +88,4 @@ export type SecurityEvent = {
   ctSummary?: { status: string; validOperators: string[] };
 };
 
-export type PublicSecurityEvent = Omit<SecurityEvent, "originalUrl">;
+export type PublicSecurityEvent = Omit<SecurityEvent, "originalUrl" | "previousGrants">;

@@ -24,3 +24,5 @@ button:disabled { cursor: wait; opacity: .55; }
   dl div { grid-template-columns: 1fr; gap: 2px; }
   .actions, button { width: 100%; }
 }
+
+#reason { overflow-wrap: anywhere; }

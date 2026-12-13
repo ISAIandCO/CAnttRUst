@@ -48,7 +48,13 @@ void browser.runtime.sendMessage({ type: "warning:get", eventId }).then((respons
   setText("subject", event.leafSubject);
   setText("issuer", event.leafIssuer);
   setText("ct", event.ctSummary ? reasonText(event.ctSummary.status) : "не применялся");
-  setText("reason", event.reason === "protected_ca_outside_zone"
+  if (event.userCertificate) {
+    setText("reason", "Домен " + event.host + " вне разрешённых зон пользовательского сертификата " + event.matchedCaId + " (SHA-256 " + event.matchedCaSha256.slice(0, 12) + "…).");
+    setText("allow-hint", "Исключение разрешит только этот домен для указанного сертификата. В приватном окне оно действует до закрытия приватных вкладок.");
+    const scope = byId("scope") as HTMLSelectElement;
+    scope.value = "zone";
+    scope.disabled = true;
+  } else setText("reason", event.reason === "protected_ca_outside_zone"
     ? "Firefox построил TLS-соединение через защищаемый российский CA вне разрешённых зон .ru, .su и .рф. Ответ сайта не был передан странице."
     : "Сертификат построен через защищаемый российский CA, но проверка SCT не пройдена: подписи, статус лога или время SCT не соответствуют принятой политике.");
   byId("details").hidden = false;

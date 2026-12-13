@@ -24,7 +24,7 @@ beforeEach(async () => {
     webRequest: { onHeadersReceived: { addListener: vi.fn((fn) => { headers = fn; }) }, onBeforeRequest: { addListener: vi.fn((fn) => { before = fn; }) }, onBeforeRedirect: listener(), onCompleted: listener(), onErrorOccurred: listener() },
     browserAction: { setBadgeText: vi.fn(async () => {}) },
     tabs: { onRemoved: listener(), onUpdated: listener(), query: async () => [{ id: 1, incognito: false }], reload: vi.fn(async () => {}) },
-    runtime: { id: "test", getURL: (path: string) => `moz-extension://test/${path}`, onMessage: { addListener: (fn: any) => { message = fn; } } }
+    runtime: { id: "test", onConnect: listener(), getURL: (path: string) => `moz-extension://test/${path}`, onMessage: { addListener: (fn: any) => { message = fn; } } }
   });
   await import("../src/adapters/firefox/background");
 });
@@ -119,4 +119,110 @@ describe("simple popup exceptions", () => {
     }
     expect(await message({ type: "popup:get" }, sender("popup"))).toMatchObject({ blocked: 100 });
   });
+});
+
+describe("certificate-bound request handling", () => {
+  const sub = chain[1]!.derSha256;
+  const site = chain[0]!.derSha256;
+  const add = async (sha256: string, zones: string[]) => {
+    const certificate = { sha256, isCA: sha256 === sub, subject: "same", issuer: "same", from: "2020-01-01", until: "2030-01-01" };
+    return message({ type: "user:add", certificate, zones }, sender("options"));
+  };
+  const warn = async (sha256: string) => {
+    const { redirectUrl } = await request();
+    const eventId = new URLSearchParams(new URL(redirectUrl).hash.slice(1)).get("event");
+    expect(await message({ type: "warning:get", eventId }, sender("warning"))).toMatchObject({ matchedCaSha256: sha256 });
+    return eventId;
+  };
+
+  it("checks all matching rules and never presents missing SCT as successful CT", async () => {
+    await add(sub, ["test"]);
+    await add(site, ["other.test"]);
+    tls.inspect.mockResolvedValue({ certificates: chain.slice(0, 2) });
+    expect(await request(details("image"))).toEqual({ cancel: true });
+    const eventId = await warn(site);
+    await message({ type: "warning:allow", scope: "zone", duration: "hour", eventId }, sender("warning"));
+    expect(await request()).toEqual({});
+    expect(browser.browserAction.setBadgeText).toHaveBeenLastCalledWith({ tabId: 1, text: "" });
+    await message({ type: "user:edit", sha256: sub, enabled: true, zones: ["example.org"] }, sender("options"));
+    await warn(sub);
+    await message({ type: "user:edit", sha256: sub, enabled: false, zones: ["example.org"] }, sender("options"));
+    expect(await request()).toEqual({});
+    expect((await message({ type: "options:get" }, sender("options"))).allowlist).toEqual([]);
+  });
+
+  it("keeps the built-in policy first and scopes every one-time confirmation to its certificate", async () => {
+    await add(sub, ["other.test"]);
+    const first = await warn(chain[2]!.derSha256);
+    await message({ type: "warning:continue", eventId: first }, sender("warning"));
+    const second = await warn(sub);
+    await message({ type: "warning:continue", eventId: second }, sender("warning"));
+    expect(await request()).toEqual({});
+    await warn(chain[2]!.derSha256);
+    tls.inspect.mockResolvedValue({ certificates: [chain[1], chain[2]] });
+    await message({ type: "user:allow", sha256: sub, pattern: "bad.ru", duration: "permanent" }, sender("options"));
+    expect(await request(details("script", "https://bad.ru"))).toEqual({ cancel: true });
+    expect((await message({ type: "popup:get" }, sender("popup"))).resources[0]).toMatchObject({ reason: "missing_embedded_sct" });
+  });
+
+  it("cannot reuse a user bypass on a changed chain or authorize a different certificate from the popup", async () => {
+    await add(sub, ["corp"]);
+    await add(site, ["org"]);
+    tls.inspect.mockResolvedValue({ certificates: [chain[1]] });
+    await message({ type: "warning:continue", eventId: await warn(sub) }, sender("warning"));
+    tls.inspect.mockResolvedValue({ certificates: [chain[0]] });
+    await warn(site);
+    const input = { type: "popup:allow", hosts: ["bad.test"], scope: "zone", duration: "permanent", tabId: 1 };
+    await expect(message(input, sender("popup"))).rejects.toThrow();
+    await expect(message({ ...input, userSha256: sub }, sender("popup"))).rejects.toThrow();
+    await message({ ...input, userSha256: site }, sender("popup"));
+    expect(await request()).toEqual({});
+    tls.inspect.mockResolvedValue({ certificates: chain });
+    await warn(chain[2]!.derSha256);
+    const { addAllowedHost } = await import("../src/state/settings");
+    await addAllowedHost("bad.test", "all", "session");
+    await warn(sub);
+  });
+
+  it("rejects user rule access from web pages, warnings and popup", async () => {
+    for (const page of ["warning", "popup", "options.html.fake"]) {
+      await expect(message({ type: "user:list" }, sender(page))).rejects.toThrow();
+    }
+    await expect(message({ type: "user:delete", sha256: site }, { url: "https://example.test/" })).rejects.toThrow();
+  });
+});
+
+it("never extends the first one-time grant while waiting at the next warning", async () => {
+  vi.useFakeTimers();
+  try {
+    const { addRule } = await import("../src/state/user-rules");
+    await addRule({ sha256: chain[1]!.derSha256, subject: "sub", issuer: "root", isCA: true, from: "2020", until: "2030" }, ["corp"]);
+    const warning = async () => new URLSearchParams(new URL((await request()).redirectUrl).hash.slice(1)).get("event");
+    await message({ type: "warning:continue", eventId: await warning() }, sender("warning"));
+    const second = await warning();
+    vi.advanceTimersByTime(60_001);
+    await message({ type: "warning:continue", eventId: second }, sender("warning"));
+    expect(await message({ type: "warning:get", eventId: await warning() }, sender("warning"))).toMatchObject({ matchedCaSha256: chain[2]!.derSha256 });
+  } finally { vi.useRealTimers(); }
+});
+
+it("limits issuer lookup to the exact leaf, secure main frame, same privacy mode and a single response", async () => {
+  const postMessage = vi.fn();
+  const onDisconnect = listener();
+  const connect = vi.mocked(browser.runtime.onConnect.addListener).mock.calls[0]![0];
+  const port = { sender: sender("options"), name: "issuer:" + chain[0]!.derSha256, onDisconnect, postMessage, disconnect: vi.fn() };
+  connect({ ...port, sender: sender("popup") } as any);
+  expect(port.disconnect).toHaveBeenCalledOnce();
+  connect(port as any);
+  await request(details("script"));
+  await request({ ...details(), incognito: true });
+  tls.inspect.mockResolvedValueOnce({ state: "secure", certificates: chain.slice(1) });
+  await request();
+  tls.inspect.mockResolvedValueOnce({ state: "broken", certificates: chain });
+  await request();
+  expect(postMessage).not.toHaveBeenCalled();
+  await request();
+  await request();
+  expect(postMessage).toHaveBeenCalledExactlyOnceWith(chain[1]!.rawDER);
+  onDisconnect.addListener.mock.calls[0]![0]();
 });

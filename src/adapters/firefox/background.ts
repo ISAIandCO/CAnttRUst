@@ -1,13 +1,17 @@
+import { checkZone } from "../../core/user-policy";
+import type { CertificateInfo } from "../../core/user-certificate";
+import { addRule, allowUserHosts, clearPrivateUserExceptions, deleteRule, editRule, listRules, removeUserException, userRules } from "../../state/user-rules";
 import caPolicyJson from "../../policy/protected-cas.json";
 import ctListJson from "../../policy/ct/yandex-nuc-log-list.json";
 import { matchProtectedCA } from "../../core/ca";
 import { verifyEmbeddedScts, type CtLog } from "../../core/ct";
 import { isHostInAllowedZones, normalizeHostname } from "../../core/hostname";
-import type { CtMode, ExceptionScope, ExceptionDuration, ProtectedCa, SecurityEvent } from "../../core/types";
+import type { CtMode, ExceptionScope, ExceptionDuration, ProtectedCa, SecurityEvent, OneTimeGrant } from "../../core/types";
 import { clearTabBypasses, consumeBypass, createBypass } from "../../state/bypass";
-import { addEvent, clearTabEvents, getEvent, publicEvent } from "../../state/events";
+import { addEvent, clearTabEvents, forgetEvent, getEvent, publicEvent } from "../../state/events";
 import { addAllowedHost, addAllowedHosts, clearPrivateExceptions, getSettings, importSettings, isAllowed, removeAllowedHost, updateSettings } from "../../state/settings";
 import { badgeText, forgetTab, getTabStatus, recordStatus, resetTab, tabEpoch, type RequestStatus } from "../../state/tab-status";
+import { offerIssuer, watchIssuer } from "./issuer-lookup";
 import { inspectTls } from "./tls-inspector";
 
 const protectedCas = caPolicyJson.cas as ProtectedCa[];
@@ -34,73 +38,69 @@ async function onHeadersReceived(details: browser.webRequest._OnHeadersReceivedD
     if (state) void browser.browserAction.setBadgeText({ tabId: details.tabId,
       text: badgeText(state) }).catch(() => undefined);
   };
+  const incognito = Boolean(details.incognito);
+  const target = { tabId: details.tabId, incognito, host: host.ascii, originalUrl: details.url };
+  let grants: OneTimeGrant[] = [];
+  type EventData = Omit<SecurityEvent, "id" | "timestamp" | "reason">;
+  let checking: EventData | undefined;
   const block = (event: Omit<SecurityEvent, "id" | "timestamp">): browser.webRequest.BlockingResponse => {
-    report({ status: "blocked", reason: event.ctSummary?.status ?? event.reason, ca: event.matchedCaId });
-    return details.type === "main_frame" ? warningRedirect(addEvent(event)) : { cancel: true };
+    report({ status: "blocked", reason: event.ctSummary?.status ?? event.reason, ca: event.matchedCaId,
+      ...(event.userCertificate ? { userSha256: event.matchedCaSha256 } : {}) });
+    return details.type === "main_frame" ? warningRedirect(addEvent({ ...event, previousGrants: grants })) : { cancel: true };
   };
-  let matched = false;
-  let inspection: Awaited<ReturnType<typeof inspectTls>> | undefined;
-  let match: ReturnType<typeof matchProtectedCA> = null;
   try {
     const settings = await getSettings();
     if (!settings.enabled) { report({ status: "disabled", reason: "disabled" }); return {}; }
-    const bypassInput = { tabId: details.tabId, incognito: Boolean(details.incognito), host: host.ascii, originalUrl: details.url };
-    if (details.type === "main_frame" && consumeBypass(bypassInput)) { report({ status: "exception", reason: "one_time" }); return {}; }
+    if (details.type === "main_frame") grants = consumeBypass(target);
+    const { certificates, state } = await inspectTls(details.requestId);
+    const leaf = certificates[0];
+    if (!leaf) throw new Error("TLS certificate chain unavailable");
+    if (details.type === "main_frame" && state === "secure") offerIssuer(certificates, incognito);
+    const base = { ...target, leafSha256: leaf.derSha256, leafSubject: leaf.subject, leafIssuer: leaf.issuer };
+    let result: Omit<RequestStatus, "host" | "type"> | undefined;
 
-    inspection = await inspectTls(details.requestId);
-    if (!inspection.certificates.length) throw new Error("TLS certificate chain unavailable");
-    match = matchProtectedCA(inspection.certificates, protectedCas);
-    if (!match) { report({ status: "other_ca", reason: "other_ca", ca: inspection.certificates.at(-1)!.subject }); return {}; }
-    matched = true;
-    const zoneAllowed = isAllowed(settings, host.ascii, "zone", Boolean(details.incognito));
-    const ctAllowed = isAllowed(settings, host.ascii, "ct", Boolean(details.incognito));
-
-    const leaf = inspection.certificates[0];
-    if (!leaf) throw new Error("missing leaf certificate");
-    const baseEvent = {
-      tabId: details.tabId,
-      incognito: Boolean(details.incognito),
-      host: host.ascii,
-      originalUrl: details.url,
-      leafSha256: leaf.derSha256,
-      matchedCaSha256: match.certificate.derSha256,
-      leafSubject: leaf.subject,
-      leafIssuer: leaf.issuer,
-      matchedCaId: match.ca.id
-    };
-
-    if (!zoneAllowed && (host.kind !== "dns" || !isHostInAllowedZones(host.ascii, match.ca.allowedDnsZones))) {
-      return block({ ...baseEvent, reason: "protected_ca_outside_zone" });
+    // Always finish the built-in policy first. Its grants never authorize another certificate.
+    const match = matchProtectedCA(certificates, protectedCas);
+    if (match) {
+      const ca = match.ca.id;
+      checking = { ...base, matchedCaSha256: match.certificate.derSha256, matchedCaId: ca };
+      if (grants.some((g) => g.sha256 === match.certificate.derSha256)) {
+        result = { status: "exception", reason: "one_time", ca };
+      } else {
+        const zoneAllowed = isAllowed(settings, host.ascii, "zone", incognito);
+        if (!zoneAllowed && (host.kind !== "dns" || !isHostInAllowedZones(host.ascii, match.ca.allowedDnsZones))) {
+          return block({ ...checking, reason: "protected_ca_outside_zone" });
+        }
+        if (isAllowed(settings, host.ascii, "ct", incognito)) {
+          result = { status: "exception", reason: "ct_exception", ca };
+        } else {
+          const verdict = await verifyEmbeddedScts(leaf.rawDER, certificates[1]?.rawDER, ctLogs, settings.ctMode);
+          if (verdict.status !== "valid") return block({
+            ...checking, reason: verdict.status === "indeterminate" ? "ct_indeterminate" : "ct_invalid",
+            ctSummary: { status: verdict.reason, validOperators: [] }
+          });
+          result = { status: zoneAllowed ? "exception" : "valid", reason: zoneAllowed ? "zone_exception_ct_valid" : "ct_valid",
+            ca, operators: [...new Set(verdict.validScts.map((sct) => sct.operator))] };
+        }
+      }
+      checking = undefined;
     }
 
-    if (ctAllowed) { report({ status: "exception", reason: "ct_exception", ca: match.ca.id }); return {}; }
-    const verdict = await verifyEmbeddedScts(leaf.rawDER, inspection.certificates[1]?.rawDER, ctLogs, settings.ctMode);
-    if (verdict.status === "valid") {
-      report({ status: zoneAllowed ? "exception" : "valid", reason: zoneAllowed ? "zone_exception_ct_valid" : "ct_valid", ca: match.ca.id, operators: [...new Set(verdict.validScts.map((sct) => sct.operator))] });
-      return {};
+    const rules = await userRules();
+    for (const rule of rules) {
+      if (!rule.enabled || !certificates.some((cert) => cert.derSha256 === rule.sha256)) continue;
+      checking = { ...base, matchedCaId: rule.subject, matchedCaSha256: rule.sha256, userCertificate: true };
+      const reason = grants.some((g) => g.sha256 === rule.sha256) ? "one_time" : checkZone(rule, host, incognito);
+      if (reason === "user_block") return block({ ...checking, reason });
+      result ??= { status: reason === "user_zone" ? "valid" : "exception", reason, ca: rule.subject, userSha256: rule.sha256 };
     }
-    return block({
-      ...baseEvent,
-      reason: verdict.status === "indeterminate" ? "ct_indeterminate" : "ct_invalid",
-      ctSummary: { status: verdict.reason, validOperators: [] }
-    });
+    report(result ?? { status: "other_ca", reason: "other_ca", ca: certificates.at(-1)!.subject });
+    return {};
   } catch (error) {
     console.error("CAnttRUst request check failed", error);
-    if (!matched || !inspection?.certificates[0] || !match) { report({ status: "unavailable", reason: "tls_unavailable" }); return {}; }
-    const leaf = inspection.certificates[0];
-    return block({
-      tabId: details.tabId,
-      incognito: Boolean(details.incognito),
-      host: host.ascii,
-      originalUrl: details.url,
-      reason: "ct_indeterminate",
-      leafSha256: leaf.derSha256,
-      matchedCaSha256: match.certificate.derSha256,
-      leafSubject: leaf.subject,
-      leafIssuer: leaf.issuer,
-      matchedCaId: match.ca.id,
-      ctSummary: { status: "internal_error", validOperators: [] }
-    });
+    if (!checking) { report({ status: "unavailable", reason: "tls_unavailable" }); return {}; }
+    if (checking.userCertificate) return block({ ...checking, reason: "user_block" });
+    return block({ ...checking, reason: "ct_indeterminate", ctSummary: { status: "internal_error", validOperators: [] } });
   }
 }
 
@@ -120,7 +120,7 @@ browser.tabs.onRemoved.addListener(async (tabId) => {
   forgetTab(tabId);
   clearTabEvents(tabId);
   clearTabBypasses(tabId);
-  if (!(await browser.tabs.query({})).some((tab) => tab.incognito)) await clearPrivateExceptions();
+  if (!(await browser.tabs.query({})).some((tab) => tab.incognito)) await Promise.all([clearPrivateExceptions(), clearPrivateUserExceptions()]);
 });
 
 browser.tabs.onUpdated.addListener((tabId, change) => {
@@ -141,6 +141,11 @@ function ownPage(sender: browser.runtime.MessageSender, page: "warning" | "optio
   return sender.id === browser.runtime.id && sender.url?.split(/[?#]/)[0] === browser.runtime.getURL(`${page}.html`);
 }
 
+browser.runtime.onConnect.addListener((port) => {
+  if (port.sender && ownPage(port.sender, "options")) watchIssuer(port);
+  else port.disconnect();
+});
+
 browser.runtime.onMessage.addListener(async (message: unknown, sender): Promise<unknown> => {
   if (!message || typeof message !== "object") throw new Error("Invalid message");
   const input = message as Record<string, unknown>;
@@ -154,8 +159,16 @@ browser.runtime.onMessage.addListener(async (message: unknown, sender): Promise<
   if ((input.type === "warning:continue" || input.type === "warning:allow") && ownPage(sender, "warning")) {
     const event = getEvent(String(input.eventId));
     if (!event || sender.tab?.id !== event.tabId || Boolean(sender.tab.incognito) !== event.incognito) throw new Error("Expired warning event");
-    if (input.type === "warning:allow") await addAllowedHost(event.host, input.scope as ExceptionScope, input.duration as ExceptionDuration, event.incognito);
-    else createBypass({ tabId: event.tabId, incognito: event.incognito, host: event.host, originalUrl: event.originalUrl });
+    const grants = [...(event.previousGrants ?? [])];
+    if (input.type === "warning:allow") {
+      if (event.userCertificate) {
+        if (input.scope !== "zone") throw new Error("Для этого сертификата доступно только исключение зоны.");
+        await allowUserHosts(event.matchedCaSha256, [event.host], input.duration as ExceptionDuration, event.incognito);
+      } else await addAllowedHost(event.host, input.scope as ExceptionScope, input.duration as ExceptionDuration, event.incognito);
+    } else grants.push({ sha256: event.matchedCaSha256, expiresAt: Date.now() + 60_000 });
+    // Keep previously confirmed checks only while stepping through successive warnings for this URL.
+    forgetEvent(event.id);
+    if (grants.length) createBypass({ tabId: event.tabId, incognito: event.incognito, host: event.host, originalUrl: event.originalUrl, grants });
     return { originalUrl: event.originalUrl };
   }
   if (ownPage(sender, "popup")) {
@@ -164,14 +177,27 @@ browser.runtime.onMessage.addListener(async (message: unknown, sender): Promise<
     const state = getTabStatus(tab.id);
     if (input.type === "popup:get") return { ...state, tabId: tab.id, enabled: (await getSettings()).enabled };
     if (input.type === "popup:allow") {
+      const sha256 = input.userSha256;
+      const candidates = sha256 === undefined ? state.blockedHosts
+        : state.userBlocks?.filter((b) => b.sha256 === sha256).map((b) => b.host) ?? [];
       if (input.tabId !== tab.id || !Array.isArray(input.hosts) || !input.hosts.length || input.hosts.length > 1000
-        || !input.hosts.every((host) => typeof host === "string" && state.blockedHosts.includes(host))) throw new Error("Список блокировок изменился. Откройте меню заново.");
-      await addAllowedHosts(input.hosts as string[], input.scope as ExceptionScope, input.duration as ExceptionDuration, Boolean(tab.incognito));
+        || !input.hosts.every((host) => typeof host === "string" && candidates.includes(host))) throw new Error("Список блокировок изменился. Откройте меню заново.");
+      if (typeof sha256 === "string") {
+        if (input.scope !== "zone") throw new Error("Для этого сертификата доступно только исключение зоны.");
+        await allowUserHosts(sha256, input.hosts as string[], input.duration as ExceptionDuration, Boolean(tab.incognito));
+      } else await addAllowedHosts(input.hosts as string[], input.scope as ExceptionScope, input.duration as ExceptionDuration, Boolean(tab.incognito));
       await browser.tabs.reload(tab.id);
       return true;
     }
   }
   if (ownPage(sender, "options")) {
+    const id = String(input.sha256);
+    if (input.type === "user:list") return listRules();
+    if (input.type === "user:add") return addRule(input.certificate as CertificateInfo, input.zones as string[]);
+    if (input.type === "user:edit") return editRule(id, input.zones as string[], input.enabled !== false);
+    if (input.type === "user:delete") return deleteRule(id);
+    if (input.type === "user:allow") return allowUserHosts(id, [String(input.pattern)], input.duration as ExceptionDuration, Boolean(sender.tab?.incognito), true);
+    if (input.type === "user:remove") return removeUserException(id, String(input.pattern), input.incognito === true);
     if (input.type === "options:get") return getSettings();
     if (input.type === "options:update") return updateSettings({ enabled: input.enabled === true, ctMode: input.ctMode as CtMode });
     if (input.type === "options:remove") return removeAllowedHost(String(input.id));

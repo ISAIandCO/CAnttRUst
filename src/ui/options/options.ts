@@ -1,3 +1,4 @@
+import { setupCertificates } from "./certificates";
 import caPolicy from "../../policy/protected-cas.json";
 import ctLock from "../../policy/ct/ct-policy-lock.json";
 import type { Settings } from "../../core/types";
@@ -70,3 +71,5 @@ byId("version").textContent = browser.runtime.getManifest().version;
 byId("fingerprint").textContent = caPolicy.cas[0]?.rootDerSha256.join(", ") ?? "—";
 byId("snapshot").textContent = `${ctLock.retrievedAt} / ${ctLock.sourceSha256}`;
 void browser.runtime.sendMessage({ type: "options:get" }).then((value: Settings) => render(value));
+
+setupCertificates();

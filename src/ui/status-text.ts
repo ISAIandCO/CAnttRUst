@@ -1,4 +1,6 @@
 export const statusText: Record<string, string> = {
+  user_zone: "Разрешённая зона · без проверки SCT", user_exception: "Исключение зоны для сертификата",
+  user_block: "Вне разрешённых зон сертификата",
   ct_valid: "SCT проверены", other_ca: "Цепочка не содержит защищаемого CA",
   protected_ca_outside_zone: "Защищаемый CA вне разрешённой зоны",
   missing_embedded_sct: "В сертификате нет встроенных SCT", no_trusted_log: "Нет SCT доверенного лога",

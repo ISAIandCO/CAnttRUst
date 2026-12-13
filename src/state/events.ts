@@ -23,10 +23,12 @@ export function getEvent(id: string): SecurityEvent | undefined {
 }
 
 export function publicEvent(event: SecurityEvent): PublicSecurityEvent {
-  const { originalUrl: _originalUrl, ...safe } = event;
+  const { originalUrl: _originalUrl, previousGrants: _previousGrants, ...safe } = event;
   return safe;
 }
 
 export function clearTabEvents(tabId: number): void {
   for (const [id, event] of events) if (event.tabId === tabId) events.delete(id);
 }
+
+export function forgetEvent(id: string): void { events.delete(id); }

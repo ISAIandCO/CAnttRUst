@@ -4,9 +4,10 @@ export type RequestStatus = {
   status: "valid" | "other_ca" | "blocked" | "unavailable" | "exception" | "disabled";
   reason: string;
   ca?: string;
+  userSha256?: string;
   operators?: string[];
 };
-export type TabStatus = { main?: RequestStatus; resources: RequestStatus[]; blockedHosts: string[]; blocked: number; unavailable: number };
+export type TabStatus = { main?: RequestStatus; resources: RequestStatus[]; blockedHosts: string[]; userBlocks?: { host: string; sha256: string }[]; blocked: number; unavailable: number };
 const tabs = new Map<number, TabStatus>();
 const epochs = new Map<number, number>();
 let nextEpoch = 0;
@@ -24,14 +25,21 @@ export function recordStatus(tabId: number, epoch: number, result: RequestStatus
   const state = tabs.get(tabId) ?? { resources: [], blockedHosts: [], blocked: 0, unavailable: 0 };
   if (result.type === "main_frame") state.main = result;
   else if (result.ca && result.status !== "other_ca") {
-    const index = state.resources.findIndex((item) => item.host === result.host && item.type === result.type && item.status === result.status && item.reason === result.reason);
+    const index = state.resources.findIndex((item) => item.host === result.host && item.userSha256 === result.userSha256 && item.type === result.type && item.status === result.status && item.reason === result.reason);
     if (index >= 0) state.resources.splice(index, 1);
     state.resources.unshift(result);
     state.resources.length = Math.min(state.resources.length, 20);
   }
   if (result.status === "blocked") {
     state.blocked++;
-    if (!state.blockedHosts.includes(result.host) && state.blockedHosts.length < 1000) state.blockedHosts.push(result.host);
+    if (state.blockedHosts.length + (state.userBlocks?.length ?? 0) < 1000) {
+      if (result.userSha256) {
+        const blocks = state.userBlocks ??= [];
+        if (!blocks.some((b) => b.host === result.host && b.sha256 === result.userSha256)) {
+          blocks.push({ host: result.host, sha256: result.userSha256 });
+        }
+      } else if (!state.blockedHosts.includes(result.host)) state.blockedHosts.push(result.host);
+    }
   }
   if (result.status === "unavailable") state.unavailable++;
   tabs.set(tabId, state);
@@ -40,5 +48,5 @@ export function recordStatus(tabId: number, epoch: number, result: RequestStatus
 
 export function badgeText(state: TabStatus): string {
   return state.blocked > 99 ? "99+" : state.blocked ? String(state.blocked)
-    : state.unavailable ? "?" : state.main?.status === "valid" ? "CT" : "";
+    : state.unavailable ? "?" : state.main?.status === "valid" && !state.main.userSha256 ? "CT" : "";
 }
