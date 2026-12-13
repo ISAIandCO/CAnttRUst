@@ -9,3 +9,4 @@ fieldset { margin: 12px 0; } #error { color: #d34b4b; }
 .host-choice strong { overflow-wrap: anywhere; min-width: 0; }
 section p { margin: 4px 0; } details { margin: 12px 0; } summary { cursor: pointer; }
 #requests { max-height: 310px; overflow-y: auto; }
+#policy { min-width: 0; max-width: 100%; }

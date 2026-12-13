@@ -17,13 +17,13 @@
       <dl id="details" hidden>
         <div><dt>Хост</dt><dd id="host"></dd></div>
         <div><dt>SHA-256 сертификата сайта</dt><dd id="leaf"></dd></div>
-        <div><dt>SHA-256 защищаемого CA</dt><dd id="root"></dd></div>
+        <div><dt>SHA-256 контролируемого сертификата</dt><dd id="root"></dd></div>
         <div><dt>Subject</dt><dd id="subject"></dd></div>
         <div><dt>Issuer</dt><dd id="issuer"></dd></div>
         <div><dt>CT</dt><dd id="ct"></dd></div>
       </dl></details>
       <p id="error" class="error" hidden></p>
-      <p>«Разрешить этот домен» создаст постоянное исключение для обеих проверок. В приватном окне — только до закрытия приватных вкладок. Другой срок и вид исключения можно выбрать ниже.</p>
+      <p id="allow-hint">«Разрешить этот домен» создаст постоянное исключение для обеих проверок. В приватном окне — только до закрытия приватных вкладок. Другой срок и вид исключения можно выбрать ниже.</p>
       <details><summary>Параметры исключения</summary>
       <label>Обойти <select id="scope"><option value="zone">Только ограничение зоны</option><option value="ct">Только проверку CT</option><option value="all" selected>Зону и CT</option></select></label>
       <label>Срок <select id="duration"><option value="session">До перезапуска расширения / браузера</option><option value="hour">На час</option><option value="permanent" selected>Постоянно (приватно — только сессия)</option></select></label>

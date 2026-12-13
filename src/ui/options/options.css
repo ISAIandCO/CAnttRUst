@@ -22,3 +22,18 @@ dl div { display: grid; grid-template-columns: 190px 1fr; gap: 10px; margin: 7px
 dd { margin: 0; overflow-wrap: anywhere; font-family: ui-monospace, monospace; }
 #status { min-height: 1.5em; color: #e8ad42; }
 @media (max-width: 520px) { section { padding: 16px; } dl div { grid-template-columns: 1fr; gap: 0; } }
+#custom summary { cursor: pointer; font-weight: 700; overflow-wrap: anywhere; }
+#user-panel > summary { font-size: 1.2rem; }
+#custom p, #user-count { color: #cbbdaf; }
+#custom label { display: block; margin: 14px 0; }
+#custom .drop { border: 2px dashed #997441; padding: 18px; border-radius: 9px; cursor: pointer; }
+#custom .drop:hover, #custom .dragging { border-color: #e8ad42; background: #332619; }
+#cert-files { display: block; margin-top: 12px; max-width: 100%; }
+#custom input[type=text] { margin-top: 6px; border: 1px solid #766757; border-radius: 7px; color: inherit; background: #17130f; width: 100%; box-sizing: border-box; padding: 9px 12px; font: inherit; }
+#custom .rule { border-top: 1px solid #4b4035; padding: 16px 0; overflow-wrap: anywhere; }
+#custom .secondary { color: inherit; background: transparent; }
+#custom .delete { color: #ffad9f; }
+#custom [role=status] { color: #e8ad42; }
+#custom [role=status]:empty { margin: 0; }
+#custom button:disabled { opacity: .5; cursor: default; }
+#custom dl { font-size: .9rem; }

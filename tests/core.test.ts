@@ -86,10 +86,11 @@ describe("settings import", () => {
 describe("one-shot bypass", () => {
   it("is exact and consumed once", () => {
     const input = { tabId: 7, incognito: true, host: "example.test", originalUrl: "https://example.test/path" };
-    createBypass(input);
-    expect(consumeBypass({ ...input, originalUrl: "https://example.test/other" })).toBe(false);
-    expect(consumeBypass(input)).toBe(true);
-    expect(consumeBypass(input)).toBe(false);
+    const grants = [{ sha256: "a".repeat(64), expiresAt: Date.now() + 60_000 }];
+    createBypass({ ...input, grants });
+    expect(consumeBypass({ ...input, originalUrl: "https://example.test/other" })).toEqual([]);
+    expect(consumeBypass(input)).toEqual(grants);
+    expect(consumeBypass(input)).toEqual([]);
   });
 });
 
